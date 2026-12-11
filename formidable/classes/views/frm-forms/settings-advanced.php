@@ -53,6 +53,10 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 do_action( 'frm_settings_after_form_description', $values );
 
+if ( ! class_exists( 'FrmQuizzesFormSettings' ) ) {
+	include FrmAppHelper::plugin_path() . '/classes/views/frm-forms/_quiz_settings_upsell.php';
+}
+
 if ( ! $values['is_template'] ) {
 	$first_h3 = '';
 
@@ -76,7 +80,7 @@ if ( ! $values['is_template'] ) {
 	<?php FrmAppHelper::tooltip_icon( __( 'Choose what will happen after the user submits this form.', 'formidable' ) ); ?>
 </h3>
 
-<input type="hidden" name="options[on_submit_migrated]" value="<?php echo ! empty( $values['on_submit_migrated'] ) ? intval( $values['on_submit_migrated'] ) : ''; ?>" />
+<input type="hidden" name="options[on_submit_migrated]" value="<?php echo ! empty( $values['on_submit_migrated'] ) ? (int) $values['on_submit_migrated'] : ''; ?>" />
 
 <p class="frm8 frm_form_field">
 	<label for="no_save" class="frm_inline_block">
