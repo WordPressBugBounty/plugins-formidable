@@ -157,6 +157,7 @@ class FrmForm {
 		if ( $new_opts != $values['options'] ) {
 			global $wpdb;
 			$wpdb->update( $wpdb->prefix . 'frm_forms', array( 'options' => maybe_serialize( $new_opts ) ), array( 'id' => $form_id ) );
+			self::clear_form_cache();
 		}
 
 		self::switch_field_ids_in_fields( $form_id );
@@ -982,8 +983,8 @@ class FrmForm {
 		$results = FrmDb::get_row( $table_name, $where );
 
 		if ( isset( $results->options ) ) {
-			FrmDb::set_cache( $results->id, $results, 'frm_form' );
 			FrmAppHelper::unserialize_or_decode( $results->options );
+			FrmDb::set_cache( $results->id, $results, 'frm_form' );
 		}
 
 		return self::prepare_form_row_data( $results );
@@ -1042,8 +1043,8 @@ class FrmForm {
 
 		if ( $results ) {
 			foreach ( $results as $result ) {
-				FrmDb::set_cache( $result->id, $result, 'frm_form' );
 				FrmAppHelper::unserialize_or_decode( $result->options );
+				FrmDb::set_cache( $result->id, $result, 'frm_form' );
 			}
 		}
 
@@ -1515,30 +1516,35 @@ class FrmForm {
 	}
 
 	/**
-	 * @deprecated 2.03.05 This is still referenced in a few add ons (API, locations).
+	 * Kept for older add-on versions that still call it: API before 1.14, Registration before 2.02.01
+	 * and WooCommerce before 1.08.
+	 *
+	 * @deprecated 2.03.05
 	 *
 	 * @codeCoverageIgnore
 	 *
-	 * @param string $key
+	 * @param string $key The form key.
 	 *
 	 * @return int form id
 	 */
 	public static function getIdByKey( $key ) {
-		_deprecated_function( __FUNCTION__, '2.03.05', 'FrmForm::get_id_by_key' );
+		_deprecated_function( __METHOD__, '2.03.05', 'FrmForm::get_id_by_key' );
 		return self::get_id_by_key( $key );
 	}
 
 	/**
-	 * @deprecated 2.03.05 This is still referenced in the API add on as of v1.13.
+	 * Kept for older add-on versions that still call it, like the API add-on before 1.14.
+	 *
+	 * @deprecated 2.03.05
 	 *
 	 * @codeCoverageIgnore
 	 *
-	 * @param int|string $id
+	 * @param int|string $id The form ID.
 	 *
 	 * @return string
 	 */
 	public static function getKeyById( $id ) {
-		_deprecated_function( __FUNCTION__, '2.03.05', 'FrmForm::get_key_by_id' );
+		_deprecated_function( __METHOD__, '2.03.05', 'FrmForm::get_key_by_id' );
 		return self::get_key_by_id( $id );
 	}
 }

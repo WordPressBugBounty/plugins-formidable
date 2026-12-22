@@ -147,6 +147,18 @@ class FrmFormApi {
 	}
 
 	/**
+	 * Read a Connect license's feed without storing a new option for a one-time key.
+	 *
+	 * @since 7.3
+	 *
+	 * @return array
+	 */
+	public function get_connect_addons() {
+		$cached = $this->get_cached();
+		return is_array( $cached ) ? $cached : $this->request_addons( $this->get_request_url( $this->license ) );
+	}
+
+	/**
 	 * Get an add-on's API data, including the changelog that is left out of the cached data.
 	 *
 	 * The changelog is requested without the license, so every site requests the same URL
@@ -400,7 +412,7 @@ class FrmFormApi {
 	 * @return false|object
 	 */
 	public function get_pro_updater() {
-		if ( FrmAppHelper::pro_is_installed() && is_callable( 'FrmProAppHelper::get_updater' ) ) {
+		if ( FrmLoadedProHelper::is_callable( 'FrmProAppHelper::get_updater' ) ) {
 			$updater = FrmProAppHelper::get_updater();
 			$this->set_license( $updater->license );
 

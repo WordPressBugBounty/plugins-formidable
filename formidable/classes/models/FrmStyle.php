@@ -46,7 +46,7 @@ class FrmStyle {
 		$min_slug_value = 37;
 		$key            = base_convert( random_int( $min_slug_value, $max_slug_value ), 10, 36 );
 
-		$style = array(
+		return (object) array(
 			'post_type'    => FrmStylesController::$post_type,
 			'ID'           => '',
 			'post_title'   => __( 'New Style', 'formidable' ),
@@ -55,8 +55,6 @@ class FrmStyle {
 			'menu_order'   => '',
 			'post_status'  => 'publish',
 		);
-
-		return (object) $style;
 	}
 
 	/**
@@ -574,6 +572,7 @@ class FrmStyle {
 			'numberposts' => 99,
 			'orderby'     => 'title',
 			'order'       => 'ASC',
+			'fields'      => 'ids',
 		);
 
 		FrmDb::delete_cache_and_transient( json_encode( $default_post_atts ), 'frm_styles' );
@@ -637,24 +636,26 @@ class FrmStyle {
 	 * @return array
 	 */
 	public function get_all( $orderby = 'title', $order = 'ASC', $limit = 99 ) {
+		// Only scalar IDs may go in frm_styles; Object Cache Pro's prefetch can't handle cached objects.
 		$post_atts = array(
 			'post_type'   => FrmStylesController::$post_type,
 			'post_status' => 'publish',
 			'numberposts' => $limit,
 			'orderby'     => $orderby,
 			'order'       => $order,
+			'fields'      => 'ids',
 		);
 
-		$temp_styles = FrmDb::check_cache( json_encode( $post_atts ), 'frm_styles', $post_atts, 'get_posts' );
+		static $is_retry = false;
 
-		if ( ! $temp_styles ) {
+		$style_ids = FrmDb::check_cache( json_encode( $post_atts ), 'frm_styles', $post_atts, 'get_posts' );
+
+		if ( ! $style_ids ) {
 			global $wpdb;
-			// Make sure there wasn't a conflict with the query
-			$query       = $wpdb->prepare( 'SELECT * FROM ' . $wpdb->posts . ' WHERE post_type=%s AND post_status=%s ORDER BY post_title ASC LIMIT 99', FrmStylesController::$post_type, 'publish' ); // phpcs:ignore SlevomatCodingStandard.Files.LineLength.LineTooLong
-			$temp_styles = FrmDb::check_cache( 'frm_backup_style_check', 'frm_styles', $query, 'get_results' );
+			$query     = $wpdb->prepare( 'SELECT ID FROM ' . $wpdb->posts . ' WHERE post_type=%s AND post_status=%s ORDER BY post_title ASC LIMIT 99', FrmStylesController::$post_type, 'publish' ); // phpcs:ignore SlevomatCodingStandard.Files.LineLength.LineTooLong
+			$style_ids = FrmDb::check_cache( 'frm_backup_style_ids', 'frm_styles', $query, 'get_col' );
 
-			if ( ! $temp_styles ) {
-				// Create a new style if there are none
+			if ( ! $style_ids ) {
 				$new             = $this->get_new();
 				$new->post_title = __( 'Formidable Style', 'formidable' );
 				$new->post_name  = $new->post_title;
@@ -662,8 +663,7 @@ class FrmStyle {
 				$new             = $this->save( (array) $new );
 				$this->update( 'default' );
 
-				$post_atts['include'] = $new;
-				$temp_styles          = get_posts( $post_atts );
+				$style_ids = $new && ! is_wp_error( $new ) ? array( $new ) : array();
 			}
 		}
 
@@ -671,31 +671,46 @@ class FrmStyle {
 		$default_style  = false;
 		$styles         = array();
 
-		foreach ( $temp_styles as $style ) {
+		_prime_post_caches( $style_ids, false, false );
+
+		foreach ( $style_ids as $style_id ) {
+			$style = get_post( $style_id );
+
+			if ( ! $style || FrmStylesController::$post_type !== $style->post_type || 'publish' !== $style->post_status ) {
+				continue;
+			}
+
 			$this->id = $style->ID;
 
-			if ( $style->menu_order ) {
-				if ( $default_style ) {
-					// Only return one default
-					$style->menu_order = 0;
-				} else {
-					// Check for a default style
-					$default_style = $style->ID;
-				}
+			if ( $default_style ) {
+				$style->menu_order = 0;
+			} elseif ( $style->menu_order ) {
+				$default_style = true;
 			}
 
 			$style->post_content = FrmAppHelper::maybe_json_decode( $style->post_content );
-
-			// Fill default values
 			$style->post_content = $this->override_defaults( $style->post_content );
 			$style->post_content = wp_parse_args( $style->post_content, $default_values );
 
-			$styles[ $style->ID ] = $style;
+			$styles[ $style_id ] = $style;
 		}//end foreach
 
-		if ( ! $default_style ) {
-			$default_style                            = reset( $styles );
-			$styles[ $default_style->ID ]->menu_order = 1;
+		if ( count( $styles ) !== count( $style_ids ) ) {
+			FrmDb::cache_delete_group( 'frm_styles' );
+
+			// Every cached ID was stale, so query once more instead of returning no styles for this request.
+			if ( ! $styles && ! $is_retry ) {
+				$is_retry = true;
+				$styles   = $this->get_all( $orderby, $order, $limit );
+				$is_retry = false;
+
+				// The retry already marked the default style.
+				return $styles;
+			}
+		}
+
+		if ( $styles && ! $default_style ) {
+			$styles[ array_key_first( $styles ) ]->menu_order = 1;
 		}
 
 		return $styles;

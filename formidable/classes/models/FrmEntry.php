@@ -613,6 +613,39 @@ class FrmEntry {
 	}
 
 	/**
+	 * Keep compound entry sorts and the explicit entry ordering used by Views.
+	 *
+	 * @since 7.3
+	 *
+	 * @param string $order_by Entry sort clause.
+	 *
+	 * @return string
+	 */
+	private static function sanitize_entry_order( $order_by ) {
+		if ( ! is_string( $order_by ) || ! preg_match( '/^\s*ORDER\s+BY\s+(.+)$/is', $order_by, $matches ) ) {
+			return '';
+		}
+
+		$order = strtolower( trim( $matches[1] ) );
+
+		if ( preg_match( '/^field\(it\.id,\s*\d++(?:\s*,\s*\d++)*+\)$/D', $order ) ) {
+			return ' ORDER BY ' . $order;
+		}
+
+		$columns = 'id|item_key|name|ip|form_id|post_id|user_id|parent_item_id|updated_by|created_at|updated_at|is_draft|description';
+		$pattern = '/^(?:(?:it\.)?(?:' . $columns . ')|meta_\d+(?:\+0)?|it\.id=\d+|rand\(\)|fr\.(?:name|form_key)|form_name|form_key)(?:\s+(?:asc|desc))?$/D';
+		$parts   = array_map( 'trim', explode( ',', $order ) );
+
+		foreach ( $parts as $part ) {
+			if ( ! preg_match( $pattern, $part ) ) {
+				return '';
+			}
+		}
+
+		return ' ORDER BY ' . implode( ', ', $parts );
+	}
+
+	/**
 	 * @param array|string $where
 	 * @param string       $order_by
 	 * @param string       $limit
@@ -625,6 +658,7 @@ class FrmEntry {
 		global $wpdb;
 
 		$where     = FrmSpamEntriesHelper::exclude_spam( $where );
+		$order_by  = self::sanitize_entry_order( $order_by );
 		$limit     = FrmDb::esc_limit( $limit );
 		$cache_key = FrmAppHelper::maybe_json_encode( $where ) . $order_by . $limit . $inc_form;
 		$entries   = wp_cache_get( $cache_key, 'frm_entry' );
@@ -707,6 +741,36 @@ class FrmEntry {
 
 		self::prepare_entries( $entries );
 		return $entries;
+	}
+
+	/**
+	 * Fetch entry IDs in list order without loading every entry and its values.
+	 *
+	 * @since 7.3
+	 *
+	 * @param array|string $where    Entry query conditions.
+	 * @param string       $order_by Sort clause for an entry column or field meta alias.
+	 *
+	 * @return array
+	 */
+	public static function get_sorted_ids( $where, $order_by ) {
+		global $wpdb;
+
+		$fields   = 'it.id';
+		$order_by = FrmDb::esc_order( $order_by );
+
+		if ( preg_match( '/ meta_([0-9]+)/', $order_by, $order_matches ) ) {
+			$field_sort = self::sort_by_field( $order_matches[1] );
+
+			if ( $field_sort ) {
+				$fields .= $field_sort;
+			} else {
+				// Without a column to select, ORDER BY meta_{id} would break the query.
+				$order_by = preg_replace( '/ meta_[0-9]+(\+0)?/', ' id', $order_by );
+			}
+		}
+
+		return FrmDb::get_col( $wpdb->prefix . 'frm_items it', $where, $fields, array( 'order_by' => $order_by ) );
 	}
 
 	/**

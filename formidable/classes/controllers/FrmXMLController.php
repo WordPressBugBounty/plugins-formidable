@@ -67,6 +67,16 @@ class FrmXMLController {
 			wp_die();
 		}
 
+		// The user can choose to import anyway when an add-on is not available to them.
+		// Applications install through Pro's own flow, which can't show the missing add-ons, so they skip the check.
+		$is_application   = FrmAppHelper::get_param( 'application_name', '', 'post', 'sanitize_text_field' ) !== '';
+		$skip_addon_check = $is_application || FrmAppHelper::get_param( 'skip_addon_check', '', 'post', 'absint' );
+		$missing_addons   = $skip_addon_check ? array() : FrmTemplateDependenciesHelper::get_missing_addons( $url );
+
+		if ( $missing_addons ) {
+			wp_send_json( array( 'missing_addons' => $missing_addons ) );
+		}
+
 		$response = wp_remote_get( $url );
 		$body     = wp_remote_retrieve_body( $response );
 		$xml      = simplexml_load_string( $body );
@@ -717,8 +727,6 @@ class FrmXMLController {
 			wp_raise_memory_limit();
 		}
 
-		global $wpdb;
-
 		$form = FrmForm::getOne( $form_id );
 
 		if ( ! $form ) {
@@ -753,7 +761,10 @@ class FrmXMLController {
 		 */
 		$query = apply_filters( 'frm_csv_where', $query, compact( 'form_id', 'search', 'fid', 'item_id' ) );
 
-		$entry_ids = FrmDb::get_col( $wpdb->prefix . 'frm_items it', $query );
+		$orderby   = FrmAppHelper::get_param( 'orderby', 'id', 'get', 'sanitize_title' );
+		$order     = FrmAppHelper::get_param( 'order', 'ASC', 'get', 'sanitize_title' );
+		$order_by  = FrmEntriesListHelper::get_sort_query( is_string( $orderby ) ? $orderby : 'id', is_string( $order ) ? $order : 'ASC' );
+		$entry_ids = FrmEntry::get_sorted_ids( $query, $order_by );
 		unset( $query );
 
 		if ( $entry_ids ) {

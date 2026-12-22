@@ -556,32 +556,74 @@ class FrmStylesHelper {
 	 * @return void
 	 */
 	public static function output_vars( $settings, $defaults = array(), $vars = array() ) {
-		if ( ! $vars ) {
-			$vars = self::get_css_vars( array_keys( $settings ) );
+		$values = self::get_css_variable_values( $settings, $vars );
+
+		if ( $defaults ) {
+			$values = array_diff_assoc( $values, self::get_css_variable_values( $defaults, $vars ) );
 		}
 
-		$vars = array_diff( $vars, self::get_style_keys_to_remove_from_output_vars() );
-
-		foreach ( $vars as $var ) {
-			if ( ! isset( $settings[ $var ] ) || ! self::css_key_is_valid( $var ) ) {
-				continue;
-			}
-
-			if ( ! isset( $defaults[ $var ] ) ) {
-				$defaults[ $var ] = '';
-			}
-
-			$prepared_value = '';
-
-			if ( self::should_add_css_var( $settings, $defaults, $var, $prepared_value ) ) {
-				// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-				echo '--' . esc_html( self::clean_var_name( str_replace( '_', '-', $var ) ) ) . ':' . $prepared_value . ';';
-			}
+		foreach ( $values as $name => $value ) {
+			// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Values are prepared for CSS output.
+			echo '--' . esc_html( $name ) . ':' . $value . ';';
 		}
 	}
 
 	/**
+	 * Get the declarations that would be printed for a style.
+	 *
+	 * @param array $settings Style settings.
+	 * @param array $vars     Optional subset of setting keys.
+	 *
+	 * @return array<string,string>
+	 */
+	public static function get_css_variable_values( $settings, $vars = array() ) {
+		$all_vars = ! $vars;
+
+		if ( $all_vars ) {
+			$vars = self::get_css_vars( array_keys( $settings ) );
+		}
+
+		$values = array();
+
+		foreach ( array_diff( $vars, self::get_style_keys_to_remove_from_output_vars() ) as $var ) {
+			if ( ! isset( $settings[ $var ] ) || ! self::css_key_is_valid( $var ) ) {
+				continue;
+			}
+
+			$value = self::css_var_prepare_value( $settings, $var );
+
+			if ( '' !== $value && self::css_value_is_valid( $value ) ) {
+				$values[ self::clean_var_name( str_replace( '_', '-', $var ) ) ] = $value;
+			}
+		}
+
+		if ( ! $all_vars ) {
+			return $values;
+		}
+
+		/**
+		 * Filters prepared CSS variable values before they are compared with the default style.
+		 * Not applied when a subset of keys is requested. Returned values that are blank, not scalar,
+		 * or contain invalid CSS substrings are dropped.
+		 *
+		 * @since 7.3
+		 *
+		 * @param array<string,string> $values   CSS variable names without leading dashes and CSS-safe values.
+		 * @param array                $settings Style settings.
+		 */
+		$values = apply_filters( 'frm_css_variable_values', $values, $settings );
+
+		return array_filter(
+			(array) $values,
+			static function ( $value ) {
+				return is_scalar( $value ) && '' !== (string) $value && self::css_value_is_valid( (string) $value );
+			}
+		);
+	}
+
+	/**
 	 * None of these style settings are used as CSS variables, so we want to exclude them to keep the CSS output clean.
+	 * base_font_size is kept, because the Image Editor add-on reads --base-font-size.
 	 *
 	 * @since 6.26.1
 	 *
@@ -604,37 +646,15 @@ class FrmStylesHelper {
 			'change_margin',
 			'repeat_icon',
 			'use_base_font_size',
+			'position',
+			'line_height',
+			'section_border_loc',
+			'collapse_pos',
 			'field_shape_type',
 			'bg_image_id',
 			'single_style_custom_css',
 			'enable_style_custom_css',
 		);
-	}
-
-	/**
-	 * Check if a CSS variable setting is not blank, doesn't match the default, and doesn't include invalid substrings.
-	 *
-	 * @since 6.24
-	 *
-	 * @param array  $settings       Array of setting values.
-	 * @param array  $defaults       Array of default values.
-	 * @param string $var            The setting key name.
-	 * @param string $prepared_value The value from calling css_var_prepare_value. This is set by reference so it can be used after this function is called.
-	 *
-	 * @return bool True if the CSS value should be printed.
-	 */
-	private static function should_add_css_var( $settings, $defaults, $var, &$prepared_value ) {
-		$prepared_value = self::css_var_prepare_value( $settings, $var );
-
-		if ( $prepared_value === '' ) {
-			return false;
-		}
-
-		if ( $defaults && $defaults[ $var ] === $prepared_value ) {
-			return false;
-		}
-
-		return self::css_value_is_valid( $prepared_value );
 	}
 
 	/**
@@ -1385,11 +1405,12 @@ class FrmStylesHelper {
 	 * @return bool
 	 */
 	public static function use_chosen_js() {
-		if ( ! FrmAppHelper::pro_is_installed() ) {
-			return false;
+		if ( FrmLoadedProHelper::is_callable( 'FrmProAppHelper::use_chosen_js' ) ) {
+			return FrmProAppHelper::use_chosen_js();
 		}
 
-		return is_callable( 'FrmProAppHelper::use_chosen_js' ) ? FrmProAppHelper::use_chosen_js() : true;
+		// Pro versions without the setting always use Chosen.
+		return FrmAppHelper::pro_is_installed();
 	}
 
 	/**

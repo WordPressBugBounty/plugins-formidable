@@ -51,7 +51,11 @@ class FrmFormsController {
 		add_filter( 'get_user_option_managetoplevel_page_formidablecolumnshidden', 'FrmFormsController::hidden_columns' );
 
 		add_filter( 'manage_toplevel_page_formidable_columns', 'FrmFormsController::get_columns', 0 );
+		add_filter( 'manage_toplevel_page_formidable_columns', 'FrmFormsController::move_settings_column_last', PHP_INT_MAX );
 		add_filter( 'manage_toplevel_page_formidable_sortable_columns', 'FrmFormsController::get_sortable_columns' );
+
+		// The list settings dropdown replaces the Screen Options tab on this page.
+		add_filter( 'screen_options_show_screen', '__return_false' );
 	}
 
 	/**
@@ -711,7 +715,7 @@ class FrmFormsController {
 			return;
 		}
 
-		if ( function_exists( 'wp_is_block_theme' ) && wp_is_block_theme() ) {
+		if ( wp_is_block_theme() ) {
 			add_filter( 'body_class', 'FrmFormsController::preview_block_theme_body_classnames' );
 		}
 		self::fallback_when_page_template_part_is_not_supported_by_theme();
@@ -1426,6 +1430,27 @@ class FrmFormsController {
 	}
 
 	/**
+	 * Keep the list settings column last, after any columns added by other plugins.
+	 *
+	 * @since 7.3
+	 *
+	 * @param array<string,string> $columns The forms list columns, keyed by column name.
+	 *
+	 * @return array<string,string>
+	 */
+	public static function move_settings_column_last( $columns ) {
+		if ( ! isset( $columns['settings'] ) ) {
+			return $columns;
+		}
+
+		$settings = $columns['settings'];
+		unset( $columns['settings'] );
+		$columns['settings'] = $settings;
+
+		return $columns;
+	}
+
+	/**
 	 * @return array<string,string>
 	 */
 	public static function get_sortable_columns() {
@@ -1460,7 +1485,8 @@ class FrmFormsController {
 			$hidden_columns[] = 'form_key';
 		}
 
-		return $hidden_columns;
+		// The list settings column holds the settings dropdown, so it can never be hidden.
+		return array_values( array_diff( $hidden_columns, array( 'settings' ) ) );
 	}
 
 	/**
@@ -2831,7 +2857,8 @@ class FrmFormsController {
 
 	/**
 	 * Check if a form can receive a front-end submission.
-	 * A trashed form never can. A draft form only can from a visitor who is allowed to see it.
+	 * A trashed form never can. A draft form, or a form limited to logged-in users or roles,
+	 * only can from a visitor who is allowed to see it.
 	 * Without this check, a form that is hidden from the page still accepts posted entries and runs its actions.
 	 *
 	 * @since 7.2
@@ -2841,7 +2868,9 @@ class FrmFormsController {
 	 * @return bool
 	 */
 	public static function form_accepts_front_end_entries( $form ) {
-		return 'trash' !== $form->status && ! self::is_hidden_draft_form( $form );
+		return 'trash' !== $form->status
+		&& ! self::is_hidden_draft_form( $form )
+		&& FrmForm::is_visible_to_user( $form );
 	}
 
 	/**
@@ -3683,7 +3712,7 @@ class FrmFormsController {
 		$atts['message'] = self::prepare_submit_message( $atts['form'], $atts['entry_id'], $atts );
 
 		if ( ! isset( $atts['form']->options['show_form'] ) || $atts['form']->options['show_form'] ) {
-			if ( isset( $atts['action'] ) && 'update' === $atts['action'] && is_callable( array( 'FrmProEntriesController', 'show_front_end_form_with_entry' ) ) ) {
+			if ( isset( $atts['action'] ) && 'update' === $atts['action'] && FrmLoadedProHelper::is_callable( 'FrmProEntriesController::show_front_end_form_with_entry' ) ) {
 				$entry = FrmEntry::getOne( $atts['entry_id'] );
 
 				if ( $entry ) {
@@ -3975,8 +4004,8 @@ class FrmFormsController {
 
 		FrmHoneypot::maybe_print_honeypot_js();
 
-		if ( ! method_exists( 'FrmProFormsHelper', 'load_currency_js' ) ) {
-			// Load currency JS if Pro is not installed.
+		if ( ! FrmLoadedProHelper::is_callable( 'FrmProFormsHelper::load_currency_js' ) ) {
+			// Load currency JS if Pro is not loaded.
 			FrmFormsHelper::load_currency_js();
 		}
 	}
@@ -4158,18 +4187,6 @@ class FrmFormsController {
 		}
 
 		include FrmAppHelper::plugin_path() . '/classes/views/frm-forms/forms-list-settings.php';
-	}
-
-	/**
-	 * @deprecated 4.0
-	 *
-	 * @param array $values
-	 *
-	 * @return void
-	 */
-	public static function create( $values = array() ) {
-		_deprecated_function( __METHOD__, '4.0', 'FrmFormsController::update' );
-		self::update( $values );
 	}
 
 	/**

@@ -15,8 +15,7 @@ class FrmCssScopeHelper {
 	 * @return string
 	 */
 	public function nest( $css, $class_name ) {
-		// Remove CSS comments but preserve newlines
-		$css = preg_replace( '/\/\*.*?\*\//s', '', $css );
+		$css = $this->remove_comments( $css );
 
 		$output = array();
 		$css    = trim( $css );
@@ -28,11 +27,20 @@ class FrmCssScopeHelper {
 			$char = $css[ $i ];
 
 			if ( '@' === $char ) {
-				$brace_pos = strpos( $css, '{', $i );
+				$brace_pos = $this->find_at_rule_end( $css, $i );
 
 				if ( false === $brace_pos ) {
 					$buffer .= $char;
 					++$i;
+
+					continue;
+				}
+
+				// A statement at-rule like "@import url(x.css);" has no block. Keep it and go on to the next rule.
+				if ( ';' === $css[ $brace_pos ] ) {
+					$output[] = "\n" . substr( $css, $i, $brace_pos - $i + 1 ) . "\n";
+					$i        = $brace_pos + 1;
+					$buffer   = '';
 
 					continue;
 				}
@@ -44,6 +52,8 @@ class FrmCssScopeHelper {
 				// Don't nest keyframes content
 				if ( str_contains( $rule, '@keyframes' ) ) {
 					$output[] = "\n" . $rule . ' {' . $inner_content . '}' . "\n";
+				} elseif ( $this->has_no_selectors( $rule ) ) {
+					$output[] = "\n" . rtrim( $rule ) . ' {' . $inner_content . '}' . "\n";
 				} else {
 					$output[] = "\n" . $rule . ' {';
 					$output[] = $this->nest( $inner_content, $class_name );
@@ -95,8 +105,7 @@ class FrmCssScopeHelper {
 	 * @return string
 	 */
 	public function unnest( $css, $class_name ) {
-		// Remove CSS comments but preserve newlines
-		$css = preg_replace( '/\/\*.*?\*\//s', '', $css );
+		$css = $this->remove_comments( $css );
 
 		$output        = array();
 		$css           = trim( $css );
@@ -110,7 +119,7 @@ class FrmCssScopeHelper {
 			$char = $css[ $i ];
 
 			if ( '@' === $char ) {
-				$brace_pos = strpos( $css, '{', $i );
+				$brace_pos = $this->find_at_rule_end( $css, $i );
 
 				if ( false === $brace_pos ) {
 					$buffer .= $char;
@@ -119,13 +128,26 @@ class FrmCssScopeHelper {
 					continue;
 				}
 
+				// A statement at-rule like "@import url(x.css);" has no block. Keep it and go on to the next rule.
+				if ( ';' === $css[ $brace_pos ] ) {
+					$output[] = "\n" . substr( $css, $i, $brace_pos - $i + 1 ) . "\n";
+					$i        = $brace_pos + 1;
+					$buffer   = '';
+
+					continue;
+				}
+
 				$rule          = substr( $css, $i, $brace_pos - $i );
 				$closing_brace = $this->find_matching_brace( $css, $brace_pos );
 				$inner_content = substr( $css, $brace_pos + 1, $closing_brace - $brace_pos - 1 );
 
-				$output[] = "\n" . $rule . ' {';
-				$output[] = $this->unnest( $inner_content, $class_name );
-				$output[] = '}' . "\n";
+				if ( $this->has_no_selectors( $rule ) ) {
+					$output[] = "\n" . rtrim( $rule ) . ' {' . $inner_content . '}' . "\n";
+				} else {
+					$output[] = "\n" . $rule . ' {';
+					$output[] = $this->unnest( $inner_content, $class_name );
+					$output[] = '}' . "\n";
+				}
 
 				$i      = $closing_brace + 1;
 				$buffer = '';
@@ -160,6 +182,88 @@ class FrmCssScopeHelper {
 		}//end while
 
 		return implode( '', $output );
+	}
+
+	/**
+	 * Remove CSS comments. A comment marker inside a quoted string, as in a "content" value, is part of the string and is kept.
+	 *
+	 * @since 7.3
+	 *
+	 * @param string $css The CSS.
+	 *
+	 * @return string
+	 */
+	private function remove_comments( $css ) {
+		return (string) preg_replace( '/("(?:\\\\.|[^"\\\\])*+"|\'(?:\\\\.|[^\'\\\\])*+\')|\/\*.*?\*\//s', '$1', $css );
+	}
+
+	/**
+	 * Find where an at-rule prelude ends: the "{" that opens its block, or the ";" that ends a statement
+	 * at-rule like "@import url(x.css);". Characters inside quotes or parentheses are skipped.
+	 *
+	 * @since 7.3
+	 *
+	 * @param string $css   The CSS.
+	 * @param int    $start The position of the "@".
+	 *
+	 * @return false|int The position of the "{" or ";", or false when there is neither.
+	 */
+	private function find_at_rule_end( $css, $start ) {
+		$depth  = 0;
+		$quote  = '';
+		$length = strlen( $css );
+
+		for ( $i = $start; $i < $length; $i++ ) {
+			$char = $css[ $i ];
+
+			if ( '\\' === $char ) {
+				++$i;
+				continue;
+			}
+
+			if ( '' !== $quote ) {
+				if ( $char === $quote ) {
+					$quote = '';
+				}
+
+				continue;
+			}
+
+			if ( '"' === $char || "'" === $char ) {
+				$quote = $char;
+				continue;
+			}
+
+			if ( '(' === $char ) {
+				++$depth;
+			} elseif ( ')' === $char ) {
+				--$depth;
+			} elseif ( 0 >= $depth && ( '{' === $char || ';' === $char ) ) {
+				return $i;
+			}
+		}//end for
+
+		return false;
+	}
+
+	/**
+	 * Check if an at-rule holds declarations or descriptors instead of style rules, like
+	 * "@font-face" or "@page". Its block has no selectors to scope, so it is kept as it is.
+	 *
+	 * @since 7.3
+	 *
+	 * @param string $rule The at-rule prelude, like "@font-face" or "@media (max-width: 600px)".
+	 *
+	 * @return bool
+	 */
+	private function has_no_selectors( $rule ) {
+		if ( ! preg_match( '/^@([a-z-]+)/i', $rule, $matches ) ) {
+			return false;
+		}
+
+		$at_rules = array( 'font-face', 'page', 'counter-style', 'property', 'font-palette-values', 'font-feature-values', 'viewport' );
+
+		return in_array( strtolower( $matches[1] ), $at_rules, true );
 	}
 
 	/**
@@ -208,7 +312,7 @@ class FrmCssScopeHelper {
 	 * @return array The list of prefixed selectors.
 	 */
 	private function prefix_selectors( $selector, $class_name ) {
-		$selectors          = array_map( 'trim', explode( ',', $selector ) );
+		$selectors          = FrmCssSelectorHelper::split_selector_list( $selector );
 		$prefixed_selectors = array();
 
 		foreach ( $selectors as $single_selector ) {
@@ -240,7 +344,7 @@ class FrmCssScopeHelper {
 	 */
 	private function unprefix_selectors( $selector, $class_name, $prefix, $prefix_length ) {
 		$selectors            = array_filter(
-			array_map( 'trim', explode( ',', $selector ) ),
+			FrmCssSelectorHelper::split_selector_list( $selector ),
 			function ( $s ) {
 				return '' !== $s;
 			}
@@ -268,7 +372,7 @@ class FrmCssScopeHelper {
 	 * @return string|null The direct-scoped selector, or null if not applicable.
 	 */
 	private function add_direct_scope( $selector, $class_name ) {
-		$parts = preg_split( '/(\s+)/', $selector, 2, PREG_SPLIT_DELIM_CAPTURE );
+		$parts = $this->split_first_compound( $selector );
 		$first = $parts[0];
 
 		// Don't add direct scope to selectors starting with combinators or universal selector.
@@ -305,9 +409,9 @@ class FrmCssScopeHelper {
 	 */
 	private function remove_direct_scope( $selector, $class_name ) {
 		$scope_pattern = '/\.' . preg_quote( $class_name, '/' ) . '(?![a-zA-Z0-9_-])/';
-		$parts         = preg_split( '/(\s+)/', $selector, 2, PREG_SPLIT_DELIM_CAPTURE );
+		$parts         = $this->split_first_compound( $selector );
 
-		if ( false === $parts || ! preg_match( $scope_pattern, $parts[0] ) ) {
+		if ( ! preg_match( $scope_pattern, $parts[0] ) ) {
 			return null;
 		}
 
@@ -315,6 +419,63 @@ class FrmCssScopeHelper {
 		$result   = trim( implode( '', $parts ) );
 
 		return '' !== $result ? $result : null;
+	}
+
+	/**
+	 * Split a selector at its first whitespace outside parentheses, brackets and quotes, so a
+	 * selector like ":is(.a, .b) .c" keeps ":is(.a, .b)" together.
+	 *
+	 * @since 7.3
+	 *
+	 * @param string $selector The CSS selector.
+	 *
+	 * @return array<string> The first compound selector, followed by the whitespace and the rest of the selector when there is more.
+	 */
+	private function split_first_compound( $selector ) {
+		$depth  = 0;
+		$quote  = '';
+		$length = strlen( $selector );
+
+		for ( $i = 0; $i < $length; $i++ ) {
+			$char = $selector[ $i ];
+
+			// An escaped character, like \" in a value or \( in a class name, is not a delimiter.
+			if ( '\\' === $char ) {
+				++$i;
+				continue;
+			}
+
+			// Brackets and whitespace inside a quoted attribute value are part of the value.
+			if ( '' !== $quote ) {
+				if ( $char === $quote ) {
+					$quote = '';
+				}
+
+				continue;
+			}
+
+			if ( '"' === $char || "'" === $char ) {
+				$quote = $char;
+				continue;
+			}
+
+			if ( '(' === $char || '[' === $char ) {
+				++$depth;
+				continue;
+			}
+
+			if ( ')' === $char || ']' === $char ) {
+				--$depth;
+				continue;
+			}
+
+			if ( 0 === $depth && str_contains( FrmCssSelectorHelper::WHITESPACE, $char ) ) {
+				$whitespace = strspn( $selector, FrmCssSelectorHelper::WHITESPACE, $i );
+				return array( substr( $selector, 0, $i ), substr( $selector, $i, $whitespace ), substr( $selector, $i + $whitespace ) );
+			}
+		}//end for
+
+		return array( $selector );
 	}
 
 	/**

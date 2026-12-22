@@ -103,27 +103,51 @@ class FrmEntriesListHelper extends FrmListHelper {
 	 * @return string
 	 */
 	protected function get_order_by() {
-		$orderby = self::get_param(
-			array(
-				'param'   => 'orderby',
-				'default' => 'id',
-			)
-		);
-		$order   = self::get_param(
-			array(
-				'param'   => 'order',
-				'default' => 'DESC',
-			)
-		);
+		$sort = self::get_sort_parameters();
+		return self::get_sort_query( $sort['orderby'], $sort['order'] );
+	}
 
+	/**
+	 * Get the effective entries list sort before leaving the current admin screen.
+	 *
+	 * @since 7.3
+	 *
+	 * @return array
+	 */
+	public static function get_sort_parameters() {
+		$orderby = FrmAppHelper::get_param( 'orderby', 'id', 'request', 'sanitize_title' );
+		$order   = FrmAppHelper::get_param( 'order', 'DESC', 'request', 'sanitize_title' );
 		FrmAppController::apply_saved_sort_preference( $orderby, $order );
 
-		if ( str_contains( $orderby, 'meta' ) ) {
-			$order_field_type = FrmField::get_type( str_replace( 'meta_', '', $orderby ) );
+		// A saved preference is stored as it was requested, so clean it before it is used in a URL or a query.
+		$orderby = sanitize_title( $orderby );
+		$order   = sanitize_title( $order );
+
+		return compact( 'orderby', 'order' );
+	}
+
+	/**
+	 * Build the same sort clause for the entries list and its CSV export.
+	 *
+	 * @since 7.3
+	 *
+	 * @param string $orderby Entry column or field meta alias.
+	 * @param string $order   Sort direction.
+	 *
+	 * @return string
+	 */
+	public static function get_sort_query( $orderby, $order ) {
+		$orderby = strtolower( $orderby );
+
+		if ( preg_match( '/^meta_(\d+)$/', $orderby, $matches ) ) {
+			$order_field_type = FrmField::get_type( $matches[1] );
 
 			if ( in_array( $order_field_type, array( 'number', 'scale', 'star' ), true ) ) {
 				$orderby .= '+0';
 			}
+		} elseif ( ! in_array( $orderby, array( 'id', 'item_key', 'name', 'ip', 'form_id', 'user_id', 'is_draft', 'created_at', 'updated_at' ), true ) ) {
+			// An unknown column would break the query, so fall back to the default sort.
+			$orderby = 'id';
 		}
 
 		return FrmDb::esc_order( $orderby . ' ' . $order );
@@ -418,7 +442,8 @@ class FrmEntriesListHelper extends FrmListHelper {
 				// phpcs:ignore Universal.Operators.StrictComparisons
 				if ( $column_name == $action_col ) {
 					$edit_link = admin_url( 'admin.php?page=formidable-entries&frm_action=edit&id=' . $item->id );
-					$r        .= '<a href="' . esc_url( isset( $actions['edit'] ) ? $edit_link : $view_link ) . '" class="row-title" >' . $val . '</a> ';
+					$link_text = self::get_row_title_text( $val, $item );
+					$r        .= '<a href="' . esc_url( isset( $actions['edit'] ) ? $edit_link : $view_link ) . '" class="row-title" >' . $link_text . '</a> ';
 					$r        .= $action_links;
 				} else {
 					$r .= $val;
@@ -429,6 +454,31 @@ class FrmEntriesListHelper extends FrmListHelper {
 			unset( $val );
 		}//end foreach
 		return $r . '</tr>';
+	}
+
+	/**
+	 * Get the content of the row title link, so the link is never empty for screen readers.
+	 *
+	 * A link nested inside the row title link (like a field or custom column value with its own link) is invalid markup,
+	 * and browsers close the row title link before it, leaving the row title link with no text.
+	 *
+	 * @since 7.3
+	 *
+	 * @param mixed    $val  The column value.
+	 * @param stdClass $item The entry.
+	 *
+	 * @return string
+	 */
+	private static function get_row_title_text( $val, $item ) {
+		// Attribute values can contain a literal greater-than sign.
+		$val  = preg_replace( '/<\/?a(?=[\s\/>])(?:[^\'"<>]++|"[^"]*"|\'[^\']*\')*>/i', '', (string) $val );
+		$text = html_entity_decode( wp_strip_all_tags( $val ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+
+		if ( 1 === preg_match( '/^\s*$/u', $text ) ) {
+			$val .= '<span class="screen-reader-text">' . esc_html( self::get_entry_label( $item ) ) . '</span>';
+		}
+
+		return $val;
 	}
 
 	/**
@@ -502,6 +552,8 @@ class FrmEntriesListHelper extends FrmListHelper {
 				$val = $item->parent_item_id;
 				break;
 			default:
+				// If a custom column value with its own <a> becomes the row's action column,
+				// single_row() strips the nested link in get_row_title_text().
 				$val = apply_filters( 'frm_entries_' . $col_name . '_column', false, compact( 'item' ) );
 
 				if ( $val === false ) {

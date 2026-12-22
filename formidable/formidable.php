@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Formidable Forms
  * Description: Quickly and easily create drag-and-drop forms
- * Version: 7.2
+ * Version: 7.3
  * Plugin URI: https://formidableforms.com/
  * Author URI: https://formidableforms.com/
  * Author: Strategy11 Form Builder Team
@@ -40,13 +40,6 @@ function load_formidable_forms() {
 		'created_entries'   => array(),
 		'pro_is_authorized' => false,
 	);
-
-	// For reverse compatibility. Load Pro if it's still nested.
-	$frm_path = __DIR__;
-
-	if ( file_exists( $frm_path . '/pro/formidable-pro.php' ) ) {
-		include $frm_path . '/pro/formidable-pro.php';
-	}
 
 	FrmHooksController::trigger_load_hook();
 }

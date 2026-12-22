@@ -350,7 +350,7 @@ class FrmAppController {
 			),
 		);
 
-		$views_installed = is_callable( 'FrmProAppHelper::views_is_installed' ) && FrmProAppHelper::views_is_installed();
+		$views_installed = FrmLoadedProHelper::views_is_installed();
 
 		if ( ! $views_installed ) {
 			$nav_items[] = array(
@@ -485,8 +485,28 @@ class FrmAppController {
 	 * @return void
 	 */
 	public static function enqueue_dialog_assets() {
-		wp_enqueue_script( 'jquery-ui-dialog' );
+		self::register_dialog_script();
+		wp_enqueue_script( 'formidable_dialog' );
 		wp_enqueue_style( 'jquery-ui-dialog' );
+	}
+
+	/**
+	 * Register the script behind every Formidable modal.
+	 *
+	 * It provides jQuery( element ).dialog() without loading the jQuery UI dialog widget and
+	 * the button, resizable and draggable widgets that come with it. When the real jQuery UI
+	 * dialog is on the page as well, the real one is used.
+	 *
+	 * @since 7.3
+	 *
+	 * @return void
+	 */
+	public static function register_dialog_script() {
+		if ( wp_script_is( 'formidable_dialog', 'registered' ) ) {
+			return;
+		}
+
+		wp_register_script( 'formidable_dialog', FrmAppHelper::plugin_url() . '/js/admin/dialog.js', array( 'jquery', 'jquery-ui-core' ), FrmAppHelper::plugin_version(), true );
 	}
 
 	/**
@@ -669,6 +689,8 @@ class FrmAppController {
 		if ( ! FrmAppHelper::doing_ajax() ) {
 			// Don't continue during ajax calls
 			self::admin_js();
+			self::maybe_remove_command_palette();
+			self::maybe_remove_unused_core_styles();
 		}
 
 		self::trigger_page_load_hooks();
@@ -719,6 +741,78 @@ class FrmAppController {
 	}
 
 	/**
+	 * Skip the WordPress command palette on Formidable admin pages.
+	 *
+	 * WordPress loads the command palette on every admin page, and it brings the whole
+	 * block editor script stack with it. Formidable pages do not use it, and skipping it
+	 * removes about 40 scripts and hundreds of milliseconds of script time per page load.
+	 * Scripts that another plugin lists as a dependency still load as usual.
+	 *
+	 * @since 7.3
+	 *
+	 * @return void
+	 */
+	private static function maybe_remove_command_palette() {
+		if ( ! FrmAppHelper::simple_get( 'page', 'sanitize_title' ) || ! FrmAppHelper::is_formidable_admin() ) {
+			return;
+		}
+
+		/**
+		 * Filters whether the WordPress command palette loads on Formidable admin pages.
+		 *
+		 * @since 7.3
+		 *
+		 * @param bool $load_command_palette True to load the command palette. Default false.
+		 */
+		if ( apply_filters( 'frm_load_command_palette', false ) ) {
+			return;
+		}
+
+		remove_action( 'admin_enqueue_scripts', 'wp_enqueue_command_palette_assets' );
+	}
+
+	/**
+	 * Skip the WordPress admin stylesheets that no Formidable admin page uses.
+	 *
+	 * WordPress loads one bundle of admin stylesheets on every admin page. Some of them only
+	 * style core screens, like revisions, themes, menus, media and the About page. This removes
+	 * them from the bundle on Formidable pages. A stylesheet that another plugin enqueues
+	 * directly, or lists as a dependency, still loads as usual.
+	 *
+	 * @since 7.3
+	 *
+	 * @return void
+	 */
+	private static function maybe_remove_unused_core_styles() {
+		if ( ! FrmAppHelper::simple_get( 'page', 'sanitize_title' ) || ! FrmAppHelper::is_formidable_admin() ) {
+			return;
+		}
+
+		$wp_admin_style = wp_styles()->query( 'wp-admin', 'registered' );
+
+		if ( ! $wp_admin_style instanceof _WP_Dependency ) {
+			return;
+		}
+
+		/**
+		 * Filters the WordPress admin stylesheets to skip on Formidable admin pages.
+		 *
+		 * Return an empty array to load every core admin stylesheet.
+		 *
+		 * @since 7.3
+		 *
+		 * @param array<string> $handles Style handles to remove from the core wp-admin style bundle.
+		 */
+		$handles = apply_filters( 'frm_unused_core_admin_styles', array( 'about', 'dashboard', 'media', 'nav-menus', 'revisions', 'site-icon', 'themes' ) );
+
+		if ( ! is_array( $handles ) || ! $handles ) {
+			return;
+		}
+
+		$wp_admin_style->deps = array_values( array_diff( $wp_admin_style->deps, $handles ) );
+	}
+
+	/**
 	 * @return void
 	 */
 	public static function admin_js() {
@@ -743,10 +837,9 @@ class FrmAppController {
 		wp_register_style( 'formidable-admin', $plugin_url . '/css/frm_admin.css', array(), $version );
 		wp_register_style( 'formidable-grids', $plugin_url . '/css/frm_grids.css', array(), $version );
 
-		wp_register_script( 'formidable_dom', $plugin_url . '/js/admin/dom.js', array( 'jquery', 'jquery-ui-dialog', 'wp-i18n' ), $version, true );
+		self::register_dialog_script();
+		wp_register_script( 'formidable_dom', $plugin_url . '/js/admin/dom.js', array( 'jquery', 'formidable_dialog', 'wp-i18n' ), $version, true );
 		wp_register_script( 'formidable_embed', $plugin_url . '/js/admin/embed.js', array( 'formidable_dom', 'jquery-ui-autocomplete' ), $version, true );
-		self::register_popper2();
-		wp_register_script( 'bootstrap_tooltip', $plugin_url . '/js/bootstrap.min.js', array( 'jquery', 'popper' ), '5.0.2', true );
 
 		wp_register_script( 'formidable_settings', $plugin_url . '/js/admin/settings.js', array( 'wp-i18n' ), $version, true );
 		wp_set_script_translations( 'formidable_settings', 'formidable' );
@@ -762,6 +855,7 @@ class FrmAppController {
 		$page               = FrmAppHelper::simple_get( 'page', 'sanitize_title' );
 		$admin_dependencies = self::get_admin_js_dependencies( $page, $plugin_url, $version );
 		wp_register_script( 'formidable_admin', $plugin_url . '/js/formidable_admin.js', $admin_dependencies, $version, true );
+		self::register_bootstrap_handles( $version );
 
 		wp_register_script(
 			'formidable_forms_list',
@@ -779,8 +873,6 @@ class FrmAppController {
 			wp_enqueue_script( 'formidable_forms_list' );
 		}
 
-		wp_register_script( 'bootstrap-multiselect', $plugin_url . '/js/bootstrap-multiselect.js', array( 'jquery', 'bootstrap_tooltip', 'popper' ), '2.0', true );
-
 		if ( ! class_exists( 'FrmTransHooksController', false ) ) {
 			FrmTransLiteAppController::hide_gateway_fields_in_builder();
 		}
@@ -792,13 +884,15 @@ class FrmAppController {
 		if ( str_starts_with( $page, 'formidable' ) || ( $pagenow === 'edit.php' && $post_type === 'frm_display' ) ) {
 			self::enqueue_global_settings_scripts( $page );
 
-			wp_enqueue_script( 'admin-widgets' );
 			wp_enqueue_style( 'widgets' );
-			self::maybe_deregister_popper1();
 			wp_enqueue_script( 'formidable_admin' );
 			wp_set_script_translations( 'formidable_admin', 'formidable' );
-			wp_enqueue_script( 'formidable_embed' );
-			wp_set_script_translations( 'formidable_embed', 'formidable' );
+
+			if ( self::page_has_embed_modal( $page ) ) {
+				wp_enqueue_script( 'formidable_embed' );
+				wp_set_script_translations( 'formidable_embed', 'formidable' );
+			}
+
 			FrmAppHelper::localize_script( 'admin' );
 
 			wp_enqueue_style( 'formidable-animations' );
@@ -892,20 +986,30 @@ class FrmAppController {
 			'formidable_admin_global',
 			'jquery',
 			'jquery-ui-core',
-			'jquery-ui-draggable',
-			'jquery-ui-sortable',
-			'bootstrap_tooltip',
-			'bootstrap-multiselect',
 			'wp-i18n',
 			// Required in WP versions older than 5.7
 			'wp-hooks',
 			'formidable_dom',
-			'formidable_embed',
+			// Announces copied shortcodes to screen readers.
+			'wp-a11y',
 		);
+
+		if ( self::page_has_embed_modal( $page ) ) {
+			$dependencies[] = 'formidable_embed';
+		} elseif ( 'formidable-form-templates' === $page ) {
+			// Pro's new form modal calls .autocomplete() here without declaring it.
+			// Keep it until the minimum Pro version declares jquery-ui-autocomplete itself.
+			$dependencies[] = 'jquery-ui-autocomplete';
+		}
 
 		if ( FrmAppHelper::is_style_editor_page( 'edit' ) ) {
 			// We only need to load the color picker when editing styles.
 			$dependencies[] = 'formidable-color-picker';
+		}
+
+		if ( 'formidable-views-editor' === $page ) {
+			// Older versions of the Views editor use these without declaring them.
+			$dependencies = array_merge( $dependencies, self::get_drag_and_drop_js_dependencies() );
 		}
 
 		$page_script = self::get_admin_page_script( $page );
@@ -914,12 +1018,52 @@ class FrmAppController {
 			return $dependencies;
 		}
 
+		$page_script_dependencies = array( 'jquery', 'wp-hooks', 'wp-i18n' );
+
+		if ( 'formidable_builder' === $page_script ) {
+			$page_script_dependencies = array_merge( $page_script_dependencies, self::get_drag_and_drop_js_dependencies() );
+		}
+
 		// Register page hooks before the shared script creates the public admin API.
-		wp_register_script( $page_script, $plugin_url . '/js/' . $page_script . '.js', array( 'jquery', 'wp-hooks', 'wp-i18n' ), $version, true );
+		wp_register_script( $page_script, $plugin_url . '/js/' . $page_script . '.js', $page_script_dependencies, $version, true );
 		wp_set_script_translations( $page_script, 'formidable' );
 		$dependencies[] = $page_script;
 
 		return $dependencies;
+	}
+
+	/**
+	 * Check if the current admin screen has a link that opens the embed modal.
+	 *
+	 * The forms list, form builder, form settings and style editor have embed links for
+	 * forms, and the Views list has embed links for views. Other screens that open the
+	 * modal declare formidable_embed as a dependency of their own script.
+	 *
+	 * @since 7.3
+	 *
+	 * @param string $page The admin page slug.
+	 *
+	 * @return bool
+	 */
+	private static function page_has_embed_modal( $page ) {
+		if ( in_array( $page, array( 'formidable', 'formidable-styles', 'formidable-styles2' ), true ) ) {
+			return true;
+		}
+
+		return FrmAppHelper::is_view_builder_page();
+	}
+
+	/**
+	 * Get the jQuery UI scripts that drag and drop needs.
+	 *
+	 * These load only where something is dragged, never on every Formidable admin page.
+	 *
+	 * @since 7.3
+	 *
+	 * @return string[]
+	 */
+	private static function get_drag_and_drop_js_dependencies() {
+		return array( 'jquery-ui-sortable', 'jquery-ui-draggable', 'jquery-ui-droppable' );
 	}
 
 	/**
@@ -1102,7 +1246,6 @@ class FrmAppController {
 	private static function enqueue_legacy_views_assets() {
 		wp_enqueue_style( 'formidable-grids' );
 		wp_enqueue_script( 'jquery-ui-draggable' );
-		self::maybe_deregister_popper1();
 		wp_enqueue_script( 'formidable_admin' );
 		wp_add_inline_style(
 			'formidable-admin',
@@ -1133,59 +1276,76 @@ class FrmAppController {
 	}
 
 	/**
-	 * Check the popper handle again after other plugins have enqueued their scripts.
-	 * Most plugins register scripts on admin_enqueue_scripts, after admin_js() has run.
+	 * Register the handles of the scripts formidable_admin replaced, so scripts that still list them as
+	 * dependencies load. Dropdowns, tooltips and multiselect dropdowns are part of formidable_admin now.
+	 * The old handles load them on their own, so a screen without formidable_admin does not load and
+	 * initialize the whole admin script.
 	 *
+	 * @since 7.3
+	 *
+	 * @param string $version The plugin version.
+	 *
+	 * @return void
+	 */
+	private static function register_bootstrap_handles( $version ) {
+		wp_register_script( 'bootstrap_tooltip', FrmAppHelper::plugin_url() . '/js/formidable-bootstrap.js', array( 'jquery' ), $version, true );
+		wp_register_script( 'bootstrap-multiselect', false, array( 'bootstrap_tooltip' ), $version, true );
+	}
+
+	/**
+	 * Register an empty popper handle for scripts that still list it as a dependency.
+	 * This runs after other plugins register their scripts, so a popper handle of their own is kept.
+	 *
+	 * @since 7.3
+	 *
+	 * @return void
+	 */
+	public static function maybe_register_popper_handle() {
+		if ( self::should_register_popper() && ! wp_script_is( 'popper', 'registered' ) ) {
+			wp_register_script( 'popper', false, array(), FrmAppHelper::plugin_version(), true );
+			return;
+		}
+
+		self::empty_removed_popper_handle();
+	}
+
+	/**
+	 * Older add-ons, like Formidable Logs, register popper from this plugin's js/popper.min.js, which no longer exists.
+	 * Point that handle at no file, so a script that depends on it doesn't request a missing file.
+	 *
+	 * @since 7.3
+	 *
+	 * @return void
+	 */
+	private static function empty_removed_popper_handle() {
+		$popper = wp_scripts()->registered['popper'] ?? null;
+
+		if ( ! $popper instanceof _WP_Dependency ) {
+			return;
+		}
+
+		if ( ! is_string( $popper->src ) || ! str_starts_with( $popper->src, FrmAppHelper::plugin_url() . '/js/popper' ) ) {
+			return;
+		}
+
+		$popper->src  = false;
+		$popper->deps = array();
+	}
+
+	/**
 	 * @since 7.1
+	 * @deprecated 7.3 Popper is part of formidable_admin now, so another plugin's copy is left alone.
 	 *
 	 * @return void
 	 */
 	public static function maybe_replace_foreign_popper() {
-		self::maybe_deregister_popper1();
-	}
-
-	/**
-	 * Unregister Popper if another plugin replaced our copy.
-	 * The source is compared rather than the version, since a version can be empty or mislabeled.
-	 *
-	 * @since 6.26
-	 *
-	 * @return void
-	 */
-	private static function maybe_deregister_popper1() {
-		global $wp_scripts;
-
-		if ( ! self::should_register_popper() || ! array_key_exists( 'popper', $wp_scripts->registered ) ) {
-			return;
-		}
-
-		$popper = $wp_scripts->registered['popper'];
-
-		if ( $popper->src === FrmAppHelper::plugin_url() . '/js/popper.min.js' ) {
-			return;
-		}
-
-		wp_deregister_script( 'popper' );
-		self::register_popper2();
-	}
-
-	/**
-	 * Register Popper required for Bootstrap 5.
-	 *
-	 * @since 6.26
-	 *
-	 * @return void
-	 */
-	private static function register_popper2() {
-		if ( ! self::should_register_popper() ) {
-			return;
-		}
-		wp_register_script( 'popper', FrmAppHelper::plugin_url() . '/js/popper.min.js', array(), '2.11.8', true );
+		_deprecated_function( __METHOD__, '7.3', 'FrmAppController::maybe_register_popper_handle' );
 	}
 
 	/**
 	 * Only register popper on Formidable pages.
 	 * This helps to avoid popper conflicts on other plugin pages, including the WP Bakery page editor.
+	 * Another plugin's popper handle is used for the Formidable scripts that list popper as a dependency.
 	 *
 	 * @since 6.11.1
 	 *
@@ -1213,6 +1373,18 @@ class FrmAppController {
 			return true;
 		}
 
+		return self::is_application_taxonomy_page();
+	}
+
+	/**
+	 * Check if this is the Applications list or edit screen, which Pro builds on the frm_application taxonomy.
+	 *
+	 * @since 7.3
+	 *
+	 * @return bool
+	 */
+	private static function is_application_taxonomy_page() {
+		global $pagenow;
 		return in_array( $pagenow, array( 'term.php', 'edit-tags.php' ), true ) && FrmAppHelper::simple_get( 'taxonomy' ) === 'frm_application';
 	}
 
@@ -1340,7 +1512,6 @@ class FrmAppController {
 
 	/**
 	 * Make sure WP_Site_Health has been included because it is required when calling rest_do_request.
-	 * Check first that the file exists because WP_Site_Health was only introduced in WordPress 5.2.
 	 *
 	 * @return void
 	 */
@@ -1349,11 +1520,7 @@ class FrmAppController {
 			return;
 		}
 
-		$wp_site_health_path = ABSPATH . 'wp-admin/includes/class-wp-site-health.php';
-
-		if ( file_exists( $wp_site_health_path ) ) {
-			require_once $wp_site_health_path;
-		}
+		require_once ABSPATH . 'wp-admin/includes/class-wp-site-health.php';
 	}
 
 	/**
@@ -1594,9 +1761,7 @@ class FrmAppController {
 		// Enqueue the config script.
 		wp_enqueue_script( 's11-floating-links-config', $plugin_url . '/js/packages/floating-links/config.js', array( 'wp-i18n' ), $version, true );
 
-		if ( function_exists( 'wp_set_script_translations' ) ) {
-			wp_set_script_translations( 's11-floating-links-config', 's11-' );
-		}
+		wp_set_script_translations( 's11-floating-links-config', 's11-' );
 
 		$upgrade_utm         = array(
 			'campaign' => 'floating-links',
@@ -1873,7 +2038,7 @@ class FrmAppController {
 	 * @return void
 	 */
 	public static function enqueue_components_scripts() {
-		if ( is_callable( array( 'FrmProFormsController', 'enqueue_pro_web_components_script' ) ) ) {
+		if ( FrmLoadedProHelper::is_callable( 'FrmProFormsController::enqueue_pro_web_components_script' ) ) {
 			FrmProFormsController::enqueue_pro_web_components_script();
 		}
 

@@ -10,7 +10,7 @@ class FrmAppHelper {
 	 *
 	 * @var int
 	 */
-	public static $db_version = 108;
+	public static $db_version = 109;
 
 	/**
 	 * Used by the API add-on.
@@ -29,7 +29,7 @@ class FrmAppHelper {
 	 *
 	 * @var string
 	 */
-	public static $plug_version = '7.2';
+	public static $plug_version = '7.3';
 
 	/**
 	 * @var bool
@@ -1489,6 +1489,10 @@ class FrmAppHelper {
 			// A caller passed attributes, so kses still has to decide which of them survive. Its
 			// allowlist comes from safe_html() through the frm_striphtml_allowed_tags filter, and
 			// add-ons widen it around their own icons, so there is no fixed list to check against.
+			if ( ! $is_font_icon && self::is_decorative_icon( $atts ) ) {
+				$atts['aria-hidden'] = 'true';
+			}
+
 			$html_atts = self::array_to_html_params( $atts );
 			$markup    = $is_font_icon
 			? '<i class="' . esc_attr( $class ) . '"' . $html_atts . '></i>'
@@ -1517,10 +1521,27 @@ class FrmAppHelper {
 				return;
 			}
 
-			echo '<svg class="frmsvg' . esc_attr( $class ) . '"><use href="#' . esc_attr( $icon ) . '" /></svg>';
+			echo '<svg class="frmsvg' . esc_attr( $class ) . '" aria-hidden="true"><use href="#' . esc_attr( $icon ) . '" /></svg>';
 		};
 
 		return self::clip( $callback, $echo );
+	}
+
+	/**
+	 * Check whether an SVG icon should be hidden from assistive technology.
+	 *
+	 * A sprite icon has no text alternative of its own, so it is decorative unless the caller
+	 * gave it a name, a role or a tab stop, or already decided its aria-hidden value.
+	 *
+	 * @since 7.3
+	 *
+	 * @param array $atts HTML attributes passed to icon_by_class().
+	 *
+	 * @return bool
+	 */
+	private static function is_decorative_icon( $atts ) {
+		$keep_visible = array( 'aria-hidden', 'aria-label', 'aria-labelledby', 'role', 'tabindex', 'title' );
+		return ! array_intersect( $keep_visible, array_keys( $atts ) );
 	}
 
 	/**
@@ -1600,6 +1621,26 @@ class FrmAppHelper {
 		// Use readfile instead of include_once because of a default security rule in Snuffleupagus.
 		readfile( self::plugin_path() . '/images/icons.svg' );
 		self::$included_svg = true;
+	}
+
+	/**
+	 * Make sure the icons are on the page for markup that uses them, like the copy shortcode button,
+	 * on a screen that did not include them. They are printed in the footer, once.
+	 *
+	 * @since 7.3
+	 *
+	 * @return void
+	 */
+	private static function maybe_include_svg_in_footer() {
+		if ( self::$included_svg || wp_doing_ajax() ) {
+			return;
+		}
+
+		$hook = is_admin() ? 'admin_footer' : 'wp_footer';
+
+		if ( ! did_action( $hook ) && ! has_action( $hook, array( self::class, 'include_svg' ) ) ) {
+			add_action( $hook, array( self::class, 'include_svg' ) );
+		}
 	}
 
 	/**
@@ -2278,8 +2319,9 @@ class FrmAppHelper {
 
 		$action       = self::simple_get( 'frm_action' );
 		$is_edit_mode = 'edit' === $action || ( ! $action && ! self::simple_get( 'id' ) && ! self::simple_get( 'form' ) );
+		$is_new_style = in_array( $action, array( 'new_style', 'duplicate' ), true );
 
-		if ( ! $is_edit_mode && class_exists( 'FrmProStylesController' ) && in_array( $action, array( 'new_style', 'duplicate' ), true ) ) {
+		if ( ! $is_edit_mode && $is_new_style && FrmLoadedProHelper::class_exists( 'FrmProStylesController' ) ) {
 			$is_edit_mode = true;
 		}
 
@@ -2583,9 +2625,7 @@ class FrmAppHelper {
 	 * @return void
 	 */
 	public static function checked( $values, $current ) {
-		if ( self::check_selected( $values, $current ) ) {
-			echo ' checked="checked"';
-		}
+		checked( self::check_selected( $values, $current ) );
 	}
 
 	/**
@@ -4034,7 +4074,7 @@ class FrmAppHelper {
 			'canAccessApplicationDashboard' => current_user_can( is_callable( 'FrmProApplicationsHelper::get_required_templates_capability' ) ? FrmProApplicationsHelper::get_required_templates_capability() : 'frm_edit_forms' ), // phpcs:ignore SlevomatCodingStandard.Files.LineLength.LineTooLong
 			'loading'                       => __( 'Loading&hellip;', 'formidable' ),
 			'nonce'                         => wp_create_nonce( 'frm_ajax' ),
-			'proIncludesSliderJs'           => is_callable( 'FrmProFormsHelper::prepare_custom_currency' ),
+			'proIncludesSliderJs'           => FrmLoadedProHelper::is_callable( 'FrmProFormsHelper::prepare_custom_currency' ),
 			'inboxSlideIn'                  => FrmInbox::get_inbox_slide_in_value_for_js(),
 			'utmMedium'                     => self::get_utm_medium(),
 		);
@@ -4400,9 +4440,7 @@ class FrmAppHelper {
 			return;
 		}
 
-		self::php_version_notice();
-
-		$is_pro = self::pro_is_installed() && class_exists( 'FrmProDb' );
+		$is_pro = FrmLoadedProHelper::class_exists( 'FrmProDb' );
 
 		if ( ! $is_pro || self::meets_min_pro_version( $min_version ) ) {
 			return;
@@ -4422,31 +4460,6 @@ class FrmAppHelper {
 	 */
 	public static function meets_min_pro_version( $min_version ) {
 		return ! class_exists( 'FrmProDb' ) || version_compare( FrmProDb::$plug_version, $min_version, '>=' );
-	}
-
-	/**
-	 * Show a message if the PHP version is below the recommendations.
-	 *
-	 * @since 4.0.02
-	 *
-	 * @return void
-	 */
-	private static function php_version_notice() {
-		$message = array();
-
-		if ( version_compare( phpversion(), '7.0', '<' ) ) {
-			$message[] = __( 'The version of PHP on your server is too low. If this is not corrected, you may see issues with Formidable Forms. Please contact your web host and ask to be updated to PHP 7.0+.', 'formidable' ); // phpcs:ignore SlevomatCodingStandard.Files.LineLength.LineTooLong
-		}
-
-		// phpcs:disable Generic.WhiteSpace.ScopeIndent
-		foreach ( $message as $m ) {
-			?>
-			<div class="frm-banner-alert frm_error_style frm_previous_install">
-				<?php echo esc_html( $m ); ?>
-			</div>
-			<?php
-		}
-		// phpcs:enable Generic.WhiteSpace.ScopeIndent
 	}
 
 	/**
@@ -5308,6 +5321,77 @@ class FrmAppHelper {
 		</span>
 		<?php
 		// phpcs:enable Generic.WhiteSpace.ScopeIndent
+	}
+
+	/**
+	 * Prints an icon button that copies a shortcode to the clipboard.
+	 *
+	 * The formidable_admin script handles the click on every Formidable admin screen. It copies
+	 * the shortcode, swaps the copy icon for a check mark, changes the tooltip to the copied label,
+	 * and announces the copied label to screen readers. Print the shortcode itself next to the
+	 * button, for example in a code element, since the button only shows an icon.
+	 *
+	 * @since 7.3
+	 *
+	 * @param string $shortcode The text to copy, usually a shortcode like [formidable id=5].
+	 * @param array  $args {
+	 *     Optional. Button settings.
+	 *
+	 *     @type string $label        Accessible name, also shown as the tooltip. Default 'Copy shortcode'.
+	 *     @type string $copied_label Accessible name and tooltip after a successful copy. Default 'Copied!'.
+	 *     @type string $class        Extra classes for the button, separated by spaces. Default empty.
+	 * }
+	 *
+	 * @return void
+	 */
+	public static function copy_shortcode_button( $shortcode, $args = array() ) {
+		$args = wp_parse_args(
+			$args,
+			array(
+				'label'        => __( 'Copy shortcode', 'formidable' ),
+				'copied_label' => __( 'Copied!', 'formidable' ),
+				'class'        => '',
+			)
+		);
+
+		$button_atts = array(
+			'type'              => 'button',
+			'class'             => trim( 'frm-copy-shortcode button-link ' . $args['class'] ),
+			'data-frm-copy'     => $shortcode,
+			'data-copied-label' => $args['copied_label'],
+			'aria-label'        => $args['label'],
+		);
+		self::maybe_include_svg_in_footer();
+		// phpcs:disable Generic.WhiteSpace.ScopeIndent
+		?>
+		<button<?php self::array_to_html_params( $button_atts, true ); ?>>
+			<svg class="frmsvg frm_svg14 frm-copy-shortcode-icon frm-copy-shortcode-icon--copy" aria-hidden="true" focusable="false">
+				<use href="#frm_clone_icon"></use>
+			</svg>
+			<svg class="frmsvg frm_svg14 frm-copy-shortcode-icon frm-copy-shortcode-icon--check" aria-hidden="true" focusable="false">
+				<use href="#frm_checkmark_icon"></use>
+			</svg>
+		</button>
+		<?php
+		// phpcs:enable Generic.WhiteSpace.ScopeIndent
+	}
+
+	/**
+	 * Gets the markup of a copy shortcode button instead of printing it.
+	 *
+	 * @since 7.3
+	 *
+	 * @param string $shortcode The text to copy.
+	 * @param array  $args      Button settings. See copy_shortcode_button().
+	 *
+	 * @return string
+	 */
+	public static function get_copy_shortcode_button( $shortcode, $args = array() ) {
+		return self::clip(
+			function () use ( $shortcode, $args ) {
+				self::copy_shortcode_button( $shortcode, $args );
+			}
+		);
 	}
 
 	/**

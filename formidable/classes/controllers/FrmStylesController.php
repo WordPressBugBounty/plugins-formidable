@@ -427,7 +427,7 @@ class FrmStylesController {
 
 		$request_form_id = FrmAppHelper::simple_get( 'form', 'absint', 0 );
 
-		if ( $request_form_id && is_callable( 'FrmProStylesController::get_active_style_for_form' ) ) {
+		if ( $request_form_id && FrmLoadedProHelper::is_callable( 'FrmProStylesController::get_active_style_for_form' ) ) {
 			return FrmProStylesController::get_active_style_for_form( $request_form_id )->ID;
 		}
 
@@ -606,7 +606,7 @@ class FrmStylesController {
 			$js_dependencies[] = 'formidable-color-picker';
 		}
 
-		if ( FrmAppHelper::pro_is_installed() && is_callable( 'FrmProAppHelper::use_jquery_datepicker' ) && FrmProAppHelper::use_jquery_datepicker() ) {
+		if ( FrmLoadedProHelper::is_callable( 'FrmProAppHelper::use_jquery_datepicker' ) && FrmProAppHelper::use_jquery_datepicker() ) {
 			$js_dependencies[] = 'jquery-ui-datepicker';
 		}
 
@@ -898,7 +898,8 @@ class FrmStylesController {
 	private static function manage_styles() {
 		global $wpdb;
 
-		$forms = FrmForm::get_published_forms();
+		$forms   = FrmForm::get_published_forms();
+		$updated = false;
 
 		foreach ( $forms as $form ) {
 			if ( ! isset( $_POST['style'] ) || ! isset( $_POST['style'][ $form->id ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
@@ -909,7 +910,12 @@ class FrmStylesController {
 
 			$form->options['custom_style'] = $new_style;
 			$wpdb->update( $wpdb->prefix . 'frm_forms', array( 'options' => maybe_serialize( $form->options ) ), array( 'id' => $form->id ) );
+			$updated = true;
 			unset( $form );
+		}
+
+		if ( $updated ) {
+			FrmForm::clear_form_cache();
 		}
 	}
 
@@ -953,7 +959,7 @@ class FrmStylesController {
 		if ( $single_style_settings ) {
 			// If the single style settings are passed, return the custom CSS from the single style settings.
 			if ( ! empty( $single_style_settings['single_style_custom_css'] ) && ! empty( $single_style_settings['enable_style_custom_css'] ) ) {
-				return $single_style_settings['single_style_custom_css'];
+				return self::scope_single_style_custom_css( $single_style_settings['single_style_custom_css'], $single_style_settings );
 			}
 
 			return '';
@@ -973,6 +979,31 @@ class FrmStylesController {
 	}
 
 	/**
+	 * Scope a style's Custom CSS to the style, so it only reaches the forms that use the style.
+	 *
+	 * The styler scopes Custom CSS when a style is saved, but a style saved another way, like the
+	 * update-style ability, keeps the CSS as it was sent. Scoping CSS that is already scoped changes nothing.
+	 *
+	 * @since 7.3
+	 *
+	 * @param string $css      The style's Custom CSS.
+	 * @param array  $settings The style settings, with the style_class from FrmStylesHelper::get_settings_for_output().
+	 *
+	 * @return string
+	 */
+	private static function scope_single_style_custom_css( $css, $settings ) {
+		$style_class = explode( '.', $settings['style_class'] ?? '' )[0];
+
+		if ( ! str_starts_with( $style_class, 'frm_style_' ) ) {
+			return $css;
+		}
+
+		$css_scope_helper = new FrmCssScopeHelper();
+
+		return $css_scope_helper->nest( $css_scope_helper->unnest( $css, $style_class ), $style_class );
+	}
+
+	/**
 	 * Enqueue assets for codemirror, built into WordPress since 4.9.
 	 * The Custom CSS page uses codemirror.
 	 *
@@ -984,11 +1015,6 @@ class FrmStylesController {
 	 * @return array|false
 	 */
 	private static function enqueue_codemirror( $id = 'frm_codemirror_box', $placeholder = '' ) {
-		if ( ! function_exists( 'wp_enqueue_code_editor' ) ) {
-			// The WordPress version is likely older than 4.9.
-			return false;
-		}
-
 		$settings = wp_enqueue_code_editor(
 			array(
 				'type'       => 'text/css',
@@ -1698,14 +1724,5 @@ class FrmStylesController {
 		}
 
 		FrmStylesPreviewHelper::disable_conflicting_wp_admin_css( $styles );
-	}
-
-	/**
-	 * @deprecated 6.1 Saving custom CSS has been moved into Global Settings.
-	 *
-	 * @return void
-	 */
-	public static function save_css() {
-		_deprecated_function( __METHOD__, '6.1' );
 	}
 }
